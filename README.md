@@ -1,8 +1,28 @@
-# everdrive-sgm-sync
+# flash-cart-save-cloud-sync (`everdrive-sgm-sync`)
 
-Cross-platform background watcher and CLI tool that auto-detects **EverDrive SD cards** when inserted, scans save games matching EverDrive layouts and custom patterns, and bidirectionally syncs them with **[RetroSaveManager](https://github.com/joeblack2k/RetroSaveManager)** (or delegates to **[SGM-Helper](https://github.com/joeblack2k/SGM-Helper)**).
+Cross-platform background watcher and CLI that auto-detects **EverDrive SD cards** on insert, matches save games against EverDrive folder layouts and custom patterns, converts save formats automatically where needed, and bidirectionally syncs across **multiple cloud/self-hosted destinations**.
 
 Zero third-party Python dependencies (Python 3.11+ standard library only).
+
+## Supported Destinations
+
+You can enable **one or multiple destinations simultaneously** in `config.toml` (each destination tracks its own 3-way sync baseline and format conversion profile):
+
+| Destination Type | Modes | Default Save Format | Notes |
+| :--- | :--- | :--- | :--- |
+| **`retrosavemanager`** | Direct REST API or `sgm-helper` CLI bridge | `native` | Connects to self-hosted [RetroSaveManager](https://github.com/joeblack2k/RetroSaveManager) (`emulatorProfile=everdrive`); can import an existing [SGM-Helper](https://github.com/joeblack2k/SGM-Helper) `config.ini`. |
+| **`1retro`** | `cli` (`1retro` CLI), `webdav`, or `folder` (1Retro Desktop app) | `retroarch` | Connects to [1Retro](https://1retro.com) via the official `1retro` CLI, 1Retro WebDAV, or a folder watched by the 1Retro Desktop menu-bar app, with automatic EverDrive ↔ emulator save conversion. |
+| **`webdav`** | Direct HTTP/HTTPS WebDAV (`PROPFIND`/`MKCOL`/`GET`/`PUT`) | `retroarch` | Works with any generic WebDAV retro save server (RomM WebDAV, Nextcloud, etc.). |
+
+## Automatic Save Format Conversions
+
+Each destination chooses a `save_format` profile (`native`, `everdrive`, `retroarch`, `mister`, or `mupen`). Conversions run automatically in both directions (and manually via `everdrive-sgm-sync convert`):
+
+| System | EverDrive Native | Target Conversion (`retroarch` / `mister` / `mupen`) |
+| :--- | :--- | :--- |
+| **Nintendo 64 (EverDrive-64)** | Console big-endian individual files: `.eep` (512B/2KB), `.sra` (32KB), `.fla` (128KB), `.mpk` (32KB) | **`retroarch`**: packs/extracts combined `0x48800` (296,960 B) `.srm` with 32-bit word-swap on SRAM & FlashRAM (preserving existing Controller Pak slots on merge).<br>**`mister` / `mupen`**: 32-bit word-swapped `.sra`/`.fla` + unswapped `.eep`/`.cpk`/`.mpk`. |
+| **GB / GBC / GBA** | Bare power-of-2 SRAM (`.srm` / `.sav`) | Automatically strips appended emulator RTC footers (44B/48B GB MBC3, 16B mGBA S-3511A, 512B GBA_MiSTer) when writing back to EverDrive, and stores stripped RTC footers locally in `state_dir/rtc_footers/` so round-trips back to emulators preserve clock state. |
+| **SNES / NES / Genesis / Sega CD / PC Engine** | `.srm`, `.sav`, `.brm` | Normalizes extensions per destination profile (`.srm` for `retroarch`, `.sav` for `mister`, `.brm` preserved for Sega CD). |
 
 ## Supported EverDrive Layouts (Auto-Detected)
 
@@ -18,73 +38,61 @@ Zero third-party Python dependencies (Python 3.11+ standard library only).
 
 ## Safety Features
 
-- **Verified pre-overwrite backups**: Before any cloud save overwrites an existing save on your SD card, the original save is copied to `<backup_dir>/<timestamp>/<cart_id>/...` and verified by SHA-256.
-- **Atomic writes with read-back SHA-256 verification**: Prevents corrupt saves if an SD card reader glitches or is bumped mid-write.
-- **3-way sync & conflict protection**: Tracks per-save baselines in `sync_state.json`. If both the SD card and RetroSaveManager changed since last sync, the conflict is reported via `POST /conflicts/report` and your SD card is left untouched by default (`conflict_policy = "report"`).
-- **N64 payload-size extension mapping**: Restores N64 saves with EverDrive-native extensions (`512B/2KB -> .eep`, `32KB -> .sra`, `128KB -> .fla`, `768KB -> .mpk`).
-
-## Installation
-
-```bash
-pip install -e .
-```
-
-Or run directly without installing:
-
-```bash
-PYTHONPATH=src python3 -m everdrive_sgm_sync --help
-```
+- **Verified pre-overwrite backups**: Before any destination overwrites a save on your SD card, the original file is copied to `<backup_dir>/<timestamp>/<cart_id>/...` and verified by SHA-256.
+- **Atomic writes with read-back SHA-256 verification**: Prevents corrupted saves if a card reader glitches mid-write.
+- **Per-destination 3-way conflict detection**: Each destination maintains its own baseline in `sync_state.json`. If both the SD card and a destination changed since last sync, conflicts are reported and the SD card is left untouched by default (`conflict_policy = "report"`).
 
 ## Quick Start
 
-1. **Create a configuration file** (or reuse an existing SGM-Helper `config.ini` via `--sgm-ini`):
+```bash
+# 1. Generate a multi-destination config.toml
+PYTHONPATH=src python3 -m everdrive_sgm_sync init
 
-   ```bash
-   everdrive-sgm-sync init
-   ```
+# 2. Inspect configured destinations
+PYTHONPATH=src python3 -m everdrive_sgm_sync destinations
 
-   Edit `~/.config/everdrive-sgm-sync/config.toml` to point `url` at your RetroSaveManager server (e.g., `http://192.168.1.10:80`).
+# 3. Authenticate with a destination
+PYTHONPATH=src python3 -m everdrive_sgm_sync login -d homelab-rsm --email you@example.com --app-password YOUR_PASS
+PYTHONPATH=src python3 -m everdrive_sgm_sync login -d my-1retro
 
-2. **Authenticate** (skip if RetroSaveManager runs with `AUTH_MODE=disabled`, or enable "Add helper" auto-enroll in the UI):
+# 4. Preview a plugged-in EverDrive SD card
+PYTHONPATH=src python3 -m everdrive_sgm_sync scan
+PYTHONPATH=src python3 -m everdrive_sgm_sync sync --dry-run
 
-   ```bash
-   everdrive-sgm-sync login --email you@example.com --app-password YOUR_APP_PASSWORD
-   ```
+# 5. Sync to all enabled destinations (or target just one)
+PYTHONPATH=src python3 -m everdrive_sgm_sync sync
+PYTHONPATH=src python3 -m everdrive_sgm_sync sync -d my-1retro
 
-3. **Preview what's on a plugged-in EverDrive SD card**:
+# 6. Run or install the background SD card watcher
+PYTHONPATH=src python3 -m everdrive_sgm_sync watch
+PYTHONPATH=src python3 -m everdrive_sgm_sync service install
 
-   ```bash
-   everdrive-sgm-sync scan
-   everdrive-sgm-sync sync --dry-run
-   ```
+# 7. Manually convert a single save file
+PYTHONPATH=src python3 -m everdrive_sgm_sync convert "Ocarina.sra" --system n64 --from everdrive --to retroarch -o "Ocarina.srm"
+```
 
-   Filter by glob or regex pattern if you only want specific games/extensions:
+## Example Multi-Destination `config.toml`
 
-   ```bash
-   everdrive-sgm-sync sync --pattern "Pokemon*" --pattern "*.srm" --dry-run
-   everdrive-sgm-sync sync --regex "(Zelda|Metroid)" --dry-run
-   ```
+```toml
+[[destinations]]
+name = "homelab-rsm"
+type = "retrosavemanager"
+enabled = true
+url = "http://192.168.1.10:80"
+save_format = "native"
 
-4. **Start the background SD card watcher**:
+[[destinations]]
+name = "my-1retro"
+type = "1retro"
+enabled = true
+mode = "cli"               # "cli" | "webdav" | "folder"
+save_format = "retroarch"  # converts N64 .eep/.sra/.fla <-> RetroArch .srm + strips GB/GBA RTC
+cli_bin = "1retro"
+cli_args = ["sync"]
+```
 
-   ```bash
-   everdrive-sgm-sync watch
-   ```
+## Running Tests
 
-   Or install it as an OS background service (Linux `systemd --user`, macOS `launchd`, Windows Task Scheduler):
-
-   ```bash
-   everdrive-sgm-sync service print
-   everdrive-sgm-sync service install
-   ```
-
-5. **Inspect or restore pre-overwrite backups**:
-
-   ```bash
-   everdrive-sgm-sync backups list
-   everdrive-sgm-sync backups restore <SNAPSHOT_ID> /path/to/sd-card
-   ```
-
-## Optional SGM-Helper CLI Delegation
-
-If you already run `sgm-windows-helper`, `sgm-steamdeck-helper`, or `sgm-mister-helper` and want the watcher to delegate the sync step to it (while still auto-detecting EverDrive SD cards on insert and taking pre-sync local backups), set `sgm_helper_bin` in `config.toml` or pass `--sgm-helper-bin /path/to/sgm-helper`.
+```bash
+PYTHONPATH=src python3 -m unittest discover -s tests -v
+```

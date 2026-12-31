@@ -478,11 +478,23 @@ class RetroSaveManagerClient:
         return str(conflict_id) if conflict_id else None
 
 
-def save_auth_token(state_dir: Path, token: str, email: str = "") -> Path:
+def _auth_file_path(state_dir: Path, destination_name: str | None = None) -> Path:
+    if not destination_name or destination_name == "default":
+        return state_dir / "auth.json"
+    safe = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in destination_name)
+    return state_dir / f"auth.{safe}.json"
+
+
+def save_auth_token(
+    state_dir: Path,
+    token: str,
+    email: str = "",
+    destination_name: str | None = None,
+) -> Path:
     state_dir.mkdir(parents=True, exist_ok=True)
-    auth_path = state_dir / "auth.json"
+    auth_path = _auth_file_path(state_dir, destination_name)
     auth_path.write_text(
-        json.dumps({"token": token, "email": email}, indent=2) + "\n",
+        json.dumps({"token": token, "email": email, "destination": destination_name or "default"}, indent=2) + "\n",
         encoding="utf-8",
     )
     try:
@@ -492,13 +504,19 @@ def save_auth_token(state_dir: Path, token: str, email: str = "") -> Path:
     return auth_path
 
 
-def load_auth_token(state_dir: Path) -> str | None:
-    auth_path = state_dir / "auth.json"
-    if not auth_path.exists():
-        return None
-    try:
-        data = json.loads(auth_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    token = data.get("token")
-    return str(token).strip() if token else None
+def load_auth_token(state_dir: Path, destination_name: str | None = None) -> str | None:
+    candidates = [_auth_file_path(state_dir, destination_name)]
+    legacy = state_dir / "auth.json"
+    if legacy not in candidates:
+        candidates.append(legacy)
+    for auth_path in candidates:
+        if not auth_path.exists():
+            continue
+        try:
+            data = json.loads(auth_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        token = data.get("token")
+        if token:
+            return str(token).strip()
+    return None

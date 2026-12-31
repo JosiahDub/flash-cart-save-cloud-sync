@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "everdrive-sgm-sync"
-version = "0.1.0"
-description = "Auto-detect EverDrive SD cards, match save patterns, and bidirectionally sync saves with RetroSaveManager / SGM-Helper."
+version = "0.2.0"
+description = "Auto-detect EverDrive SD cards, match save patterns, convert save formats, and bidirectionally sync across RetroSaveManager, 1Retro, and WebDAV."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }

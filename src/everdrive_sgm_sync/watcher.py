@@ -17,8 +17,9 @@ from typing import Callable
 
 from .client import RetroSaveManagerClient
 from .config import SyncConfig
+from .destinations import RetroSaveManagerDestination, SaveDestination
 from .everdrive import detect_everdrive_carts
-from .syncer import SyncReport, sync_card
+from .syncer import SyncReport, sync_card_all
 
 logger = logging.getLogger(__name__)
 
@@ -244,10 +245,14 @@ class EverDriveWatcher:
         client: RetroSaveManagerClient | None = None,
         on_report: Callable[[SyncReport], None] | None = None,
         volume_provider: Callable[[], list[Path]] | None = None,
+        destination_names: list[str] | None = None,
+        destination_instances: list[SaveDestination] | None = None,
     ) -> None:
         self.cfg = cfg
         self.client = client
         self.on_report = on_report
+        self.destination_names = destination_names
+        self.destination_instances = destination_instances
         self._volume_provider = volume_provider or (lambda: discover_candidate_volumes(cfg.watch_roots))
         self._synced_mounts: set[Path] = set()
         self._stop_requested = False
@@ -291,16 +296,30 @@ class EverDriveWatcher:
                 if not acquired:
                     logger.warning("Another sync is already in progress; will retry %s on next poll", vol_path)
                     continue
-                report = sync_card(vol_path, self.cfg, client=self.client)
+                if self.destination_instances is not None:
+                    card_reports = sync_card_all(
+                        vol_path, self.cfg, destination_instances=self.destination_instances
+                    )
+                elif self.client is not None:
+                    first = self.cfg.resolved_destinations(self.destination_names)[0]
+                    card_reports = sync_card_all(
+                        vol_path,
+                        self.cfg,
+                        destination_instances=[RetroSaveManagerDestination(first, self.cfg, client=self.client)],
+                    )
+                else:
+                    card_reports = sync_card_all(
+                        vol_path, self.cfg, destination_names=self.destination_names
+                    )
 
             self._synced_mounts.add(norm_path)
-            reports.append(report)
-            logger.info("%s", report.summary_line())
-
-            if self.cfg.notify:
-                send_notification("EverDrive Sync Complete", report.summary_line())
-            if self.on_report:
-                self.on_report(report)
+            for report in card_reports:
+                reports.append(report)
+                logger.info("%s", report.summary_line())
+                if self.cfg.notify:
+                    send_notification("EverDrive Sync Complete", report.summary_line())
+                if self.on_report:
+                    self.on_report(report)
 
         return reports
 
@@ -321,14 +340,16 @@ class EverDriveWatcher:
             else:
                 signal.signal(signal.SIGINT, _handle_signal)
         except ValueError:
-            # Running in a non-main thread (e.g. unit tests)
             prev_int = prev_term = None
 
         cycles = 0
+        dest_names = ", ".join(
+            d.name for d in self.cfg.resolved_destinations(selected_names=self.destination_names)
+        )
         logger.info(
-            "Watching for EverDrive SD cards every %.1fs (server=%s)",
+            "Watching for EverDrive SD cards every %.1fs (destinations=%s)",
             self.cfg.poll_interval_seconds,
-            self.cfg.normalized_server_url,
+            dest_names or "none",
         )
         try:
             while not self._stop_requested:
